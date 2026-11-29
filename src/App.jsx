@@ -2,15 +2,15 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Users, Plus, CheckCircle2, Clock, Shield, ShieldCheck, 
   Trash2, RotateCcw, Lock, Search, BookOpen, UserPlus, 
-  Sparkles, XCircle
+  Sparkles, XCircle, Layers, Filter
 } from 'lucide-react';
 import { db, isFirebaseConfigured } from './firebaseConfig';
 import { doc, onSnapshot, setDoc } from 'firebase/firestore';
 
 const INITIAL_SUBJECTS = [
-  { id: 'econ', name: 'Экономика' },
-  { id: 'math', name: 'Математический анализ' },
-  { id: 'stat', name: 'Статистика' }
+  { id: 'econ', name: 'Экономика', sessions: ['Пара №1'] },
+  { id: 'math', name: 'Математический анализ', sessions: ['Пара №1'] },
+  { id: 'stat', name: 'Статистика', sessions: ['Пара №1'] }
 ];
 
 const INITIAL_ROSTER = [
@@ -47,12 +47,8 @@ const INITIAL_ROSTER = [
 const DEFAULT_STATE = {
   subjects: INITIAL_SUBJECTS,
   roster: INITIAL_ROSTER,
-  // В новом формате slots[subjectId] = { "1": { name, priority, joinedAt, deviceId }, "5": { ... } }
-  slots: {
-    econ: {},
-    math: {},
-    stat: {}
-  },
+  // Ключ: `${subjectId}__${sessionName}`, например "econ__Пара №1"
+  slots: {},
   adminPassword: 'admin123'
 };
 
@@ -68,10 +64,16 @@ function getDeviceId() {
 export default function App() {
   const [data, setData] = useState(DEFAULT_STATE);
   const [activeSubjectId, setActiveSubjectId] = useState('econ');
-  
+  const [activeSession, setActiveSession] = useState('Пара №1');
+  const [filterMode, setFilterMode] = useState('all'); // 'all' | 'occupied' | 'free'
+
   // Модалка выбора фамилии при клике на свободный номер
   const [bookingSlotNum, setBookingSlotNum] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Модалка добавления новой пары/темы
+  const [showSessionModal, setShowSessionModal] = useState(false);
+  const [newSessionName, setNewSessionName] = useState('');
 
   // Админ-состояния
   const [isAdmin, setIsAdmin] = useState(false);
@@ -101,7 +103,7 @@ export default function App() {
   // Синхронизация с Firestore или LocalStorage
   useEffect(() => {
     if (isFirebaseConfigured && db) {
-      const docRef = doc(db, 'group_queues', 'main_group_slots');
+      const docRef = doc(db, 'group_queues', 'main_group_sessions');
       const unsub = onSnapshot(docRef, (snap) => {
         if (snap.exists()) {
           const remoteData = snap.data();
@@ -116,7 +118,7 @@ export default function App() {
       });
       return () => unsub();
     } else {
-      const saved = localStorage.getItem('student_queue_slots_data');
+      const saved = localStorage.getItem('student_queue_sessions');
       if (saved) {
         try {
           setData(JSON.parse(saved));
@@ -129,21 +131,24 @@ export default function App() {
     setData(newData);
     if (isFirebaseConfigured && db) {
       try {
-        const docRef = doc(db, 'group_queues', 'main_group_slots');
+        const docRef = doc(db, 'group_queues', 'main_group_sessions');
         await setDoc(docRef, newData);
       } catch (err) {
         showToast('Ошибка сохранения в облако. Проверь настройки Firebase.', 'error');
       }
     } else {
-      localStorage.setItem('student_queue_slots_data', JSON.stringify(newData));
+      localStorage.setItem('student_queue_sessions', JSON.stringify(newData));
     }
   };
 
   const activeSubject = data.subjects.find(s => s.id === activeSubjectId) || data.subjects[0];
-  const currentSlots = (activeSubject && data.slots[activeSubject.id]) || {};
+  const sessionsList = (activeSubject && activeSubject.sessions) || ['Пара №1'];
+  const currentSessionName = sessionsList.includes(activeSession) ? activeSession : sessionsList[0];
+
+  const slotKey = activeSubject ? `${activeSubject.id}__${currentSessionName}` : '';
+  const currentSlots = (slotKey && data.slots[slotKey]) || {};
   const totalSeats = data.roster.length;
 
-  // Проверяем, заняло ли текущее устройство уже какой-то номер по этому предмету
   const mySlotNumber = useMemo(() => {
     for (const [num, info] of Object.entries(currentSlots)) {
       if (info && info.deviceId === deviceId) return num;
@@ -159,10 +164,28 @@ export default function App() {
     );
   }, [data.roster, searchQuery]);
 
+  // Отфильтрованный список номеров (1..totalSeats) по выбранному режиму сортировки
+  const visibleSeatNumbers = useMemo(() => {
+    const allNums = Array.from({ length: totalSeats }, (_, i) => String(i + 1));
+    if (filterMode === 'occupied') {
+      return allNums.filter(n => Boolean(currentSlots[n]));
+    }
+    if (filterMode === 'free') {
+      return allNums.filter(n => !currentSlots[n]);
+    }
+    return allNums;
+  }, [totalSeats, filterMode, currentSlots]);
+
+  const handleSelectSubject = (subj) => {
+    setActiveSubjectId(subj.id);
+    const subjSessions = subj.sessions || ['Пара №1'];
+    setActiveSession(subjSessions[subjSessions.length - 1]);
+  };
+
   const handleOpenSlotModal = (slotNum) => {
     if (currentSlots[slotNum]) return;
     if (!isAdmin && mySlotNumber) {
-      showToast(`Ты уже занимаешь место №${mySlotNumber}. Сначала отмени его, чтобы выбрать другое.`, 'error');
+      showToast(`Ты уже занимаешь место №${mySlotNumber}. Сначала освободи его.`, 'error');
       return;
     }
     setSearchQuery('');
@@ -170,7 +193,7 @@ export default function App() {
   };
 
   const handleConfirmBooking = (studentName) => {
-    if (!bookingSlotNum) return;
+    if (!bookingSlotNum || !slotKey) return;
 
     const now = Date.now();
     if (!isAdmin && now - lastActionTime < 2500) {
@@ -186,7 +209,7 @@ export default function App() {
 
     const alreadyBooked = Object.values(currentSlots).some(s => s.name === studentName);
     if (alreadyBooked) {
-      showToast('Этот студент уже записан на другой номер', 'error');
+      showToast('Этот студент уже записан на другой номер на этой паре', 'error');
       return;
     }
 
@@ -204,7 +227,7 @@ export default function App() {
       ...data,
       slots: {
         ...data.slots,
-        [activeSubject.id]: updatedSubjectSlots
+        [slotKey]: updatedSubjectSlots
       }
     });
 
@@ -220,7 +243,7 @@ export default function App() {
       ...data,
       slots: {
         ...data.slots,
-        [activeSubject.id]: updatedSubjectSlots
+        [slotKey]: updatedSubjectSlots
       }
     });
     showToast(
@@ -240,34 +263,104 @@ export default function App() {
       ...data,
       slots: {
         ...data.slots,
-        [activeSubject.id]: updatedSubjectSlots
+        [slotKey]: updatedSubjectSlots
       }
     });
   };
 
-  // Завершить пару: все, кто остался в слотах, сдвигаются на места 1, 2, 3... с приоритетом
-  const handleEndClassCarryOver = () => {
+  // Добавить новую пару / этап сдачи
+  const handleAddSession = (e) => {
+    e.preventDefault();
+    const trimmed = newSessionName.trim();
+    if (!trimmed) return;
+    if (sessionsList.includes(trimmed)) {
+      showToast('Такая пара уже есть в этом предмете', 'error');
+      return;
+    }
+    const updatedSubjects = data.subjects.map(s =>
+      s.id === activeSubject.id
+        ? { ...s, sessions: [...(s.sessions || []), trimmed] }
+        : s
+    );
+    saveState({ ...data, subjects: updatedSubjects });
+    setActiveSession(trimmed);
+    setNewSessionName('');
+    setShowSessionModal(false);
+    showToast(`Добавлена «${trimmed}»`, 'success');
+  };
+
+  const handleDeleteSession = (sessName) => {
+    if (sessionsList.length <= 1) {
+      showToast('Нельзя удалить единственную пару', 'error');
+      return;
+    }
+    const updatedSessions = sessionsList.filter(s => s !== sessName);
+    const updatedSubjects = data.subjects.map(s =>
+      s.id === activeSubject.id ? { ...s, sessions: updatedSessions } : s
+    );
+    const updatedSlots = { ...data.slots };
+    delete updatedSlots[`${activeSubject.id}__${sessName}`];
+
+    saveState({ ...data, subjects: updatedSubjects, slots: updatedSlots });
+    if (currentSessionName === sessName) {
+      setActiveSession(updatedSessions[updatedSessions.length - 1]);
+    }
+    showToast(`«${sessName}» удалена`, 'info');
+  };
+
+  // Перенос не сдавших на следующую пару по порядку (автоматически создаёт следующую пару, если её ещё нет)
+  const handleCarryOverToNextSession = () => {
     const sortedEntries = Object.entries(currentSlots)
       .sort(([a], [b]) => Number(a) - Number(b));
 
     if (sortedEntries.length === 0) return;
 
-    const carriedOverSlots = {};
-    sortedEntries.forEach(([_, info], index) => {
-      carriedOverSlots[String(index + 1)] = {
+    const currentIndex = sessionsList.indexOf(currentSessionName);
+    let nextSessionName = sessionsList[currentIndex + 1];
+    let updatedSubjects = data.subjects;
+
+    if (!nextSessionName) {
+      nextSessionName = `Пара №${sessionsList.length + 1}`;
+      while (sessionsList.includes(nextSessionName)) {
+        nextSessionName += ' (нов.)';
+      }
+      updatedSubjects = data.subjects.map(s =>
+        s.id === activeSubject.id
+          ? { ...s, sessions: [...sessionsList, nextSessionName] }
+          : s
+      );
+    }
+
+    const targetKey = `${activeSubject.id}__${nextSessionName}`;
+    const existingTargetSlots = data.slots[targetKey] || {};
+    const mergedSlots = { ...existingTargetSlots };
+
+    let nextFreeSeat = 1;
+    sortedEntries.forEach(([_, info]) => {
+      const alreadyInTarget = Object.values(mergedSlots).some(s => s.name === info.name);
+      if (alreadyInTarget) return;
+
+      while (mergedSlots[String(nextFreeSeat)]) {
+        nextFreeSeat++;
+      }
+      mergedSlots[String(nextFreeSeat)] = {
         ...info,
         priority: true
       };
+      nextFreeSeat++;
     });
 
     saveState({
       ...data,
+      subjects: updatedSubjects,
       slots: {
         ...data.slots,
-        [activeSubject.id]: carriedOverSlots
+        [targetKey]: mergedSlots
       }
     });
-    showToast('Пара завершена! Оставшиеся перенесены на первые места (1, 2, 3...)', 'success');
+
+    setActiveSession(nextSessionName);
+    showToast(`Оставшиеся перенесены в «${nextSessionName}» на первые места!`, 'success');
   };
 
   const handleRollbackSpam = () => {
@@ -287,7 +380,7 @@ export default function App() {
       ...data,
       slots: {
         ...data.slots,
-        [activeSubject.id]: cleaned
+        [slotKey]: cleaned
       }
     });
     showToast(`Удалено броней за последние 5 мин: ${removedCount}`, 'info');
@@ -298,10 +391,10 @@ export default function App() {
       ...data,
       slots: {
         ...data.slots,
-        [activeSubject.id]: {}
+        [slotKey]: {}
       }
     });
-    showToast('Все места по предмету очищены', 'info');
+    showToast(`Места в «${currentSessionName}» очищены`, 'info');
   };
 
   const handleAdminLogin = (e) => {
@@ -337,13 +430,13 @@ export default function App() {
     const trimmed = newSubjectName.trim();
     if (!trimmed) return;
     const id = 'subj_' + Date.now();
-    const updatedSubjects = [...data.subjects, { id, name: trimmed }];
+    const updatedSubjects = [...data.subjects, { id, name: trimmed, sessions: ['Пара №1'] }];
     saveState({
       ...data,
-      subjects: updatedSubjects,
-      slots: { ...data.slots, [id]: {} }
+      subjects: updatedSubjects
     });
     setActiveSubjectId(id);
+    setActiveSession('Пара №1');
     setNewSubjectName('');
     setShowSubjectModal(false);
     showToast(`Предмет «${trimmed}» добавлен`, 'success');
@@ -355,15 +448,12 @@ export default function App() {
       return;
     }
     const updatedSubjects = data.subjects.filter(s => s.id !== subjId);
-    const updatedSlots = { ...data.slots };
-    delete updatedSlots[subjId];
     saveState({
       ...data,
-      subjects: updatedSubjects,
-      slots: updatedSlots
+      subjects: updatedSubjects
     });
     if (activeSubjectId === subjId) {
-      setActiveSubjectId(updatedSubjects[0].id);
+      handleSelectSubject(updatedSubjects[0]);
     }
     showToast('Предмет удален', 'info');
   };
@@ -405,7 +495,7 @@ export default function App() {
             </div>
             <div>
               <h1 className="font-bold text-base sm:text-lg leading-tight">Очередь на сдачу</h1>
-              <p className="text-xs text-slate-500">Выбери свободный номер (1–{totalSeats})</p>
+              <p className="text-xs text-slate-500">Выбери предмет, пару и свой номер</p>
             </div>
           </div>
 
@@ -420,7 +510,7 @@ export default function App() {
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 transition"
                 >
                   <UserPlus className="w-3.5 h-3.5" />
-                  Список группы ({totalSeats})
+                  Список ({totalSeats})
                 </button>
                 <button
                   onClick={() => setShowPassModal(true)}
@@ -453,16 +543,15 @@ export default function App() {
         </div>
       </header>
 
-      <main className="max-w-3xl mx-auto px-4 pt-5 space-y-5">
-        {/* Вкладки предметов */}
+      <main className="max-w-3xl mx-auto px-4 pt-5 space-y-4">
+        {/* 1. Вкладки предметов */}
         <div className="flex items-center gap-2 overflow-x-auto pb-1">
           {data.subjects.map(subj => {
-            const count = Object.keys(data.slots[subj.id] || {}).length;
             const isSelected = activeSubject?.id === subj.id;
             return (
               <div key={subj.id} className="relative flex items-center shrink-0">
                 <button
-                  onClick={() => setActiveSubjectId(subj.id)}
+                  onClick={() => handleSelectSubject(subj)}
                   className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition ${
                     isSelected
                       ? 'bg-indigo-600 text-white shadow-sm'
@@ -471,11 +560,6 @@ export default function App() {
                 >
                   <BookOpen className="w-4 h-4 opacity-80" />
                   <span>{subj.name}</span>
-                  <span className={`text-xs px-1.5 py-0.5 rounded-full ${
-                    isSelected ? 'bg-indigo-500 text-white' : 'bg-slate-100 text-slate-600'
-                  }`}>
-                    {count}/{totalSeats}
-                  </span>
                 </button>
                 {isAdmin && data.subjects.length > 1 && (
                   <button
@@ -501,155 +585,250 @@ export default function App() {
           )}
         </div>
 
-        {/* Панель управления */}
-        <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl px-4 py-3 shadow-sm">
-          <div className="text-xs sm:text-sm text-slate-600">
-            Занято мест: <strong className="text-slate-900">{occupiedCount}</strong> из {totalSeats}
-            {mySlotNumber && (
-              <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
-                Ваш номер: №{mySlotNumber}
-              </span>
-            )}
-          </div>
+        {/* 2. Выбор пары / этапа сдачи (без привязки к календарю) */}
+        <div className="bg-white border border-slate-200 rounded-xl p-3 shadow-sm">
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 shrink-0 mr-1">
+              <Layers className="w-3.5 h-3.5 text-indigo-600" />
+              Занятие:
+            </span>
 
-          <div className="flex flex-wrap items-center gap-2">
+            {sessionsList.map(sess => {
+              const count = Object.keys(data.slots[`${activeSubject.id}__${sess}`] || {}).length;
+              const isCurr = currentSessionName === sess;
+              return (
+                <div key={sess} className="flex items-center shrink-0">
+                  <button
+                    onClick={() => setActiveSession(sess)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                      isCurr
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    <span>{sess}</span>
+                    <span className={`px-1.5 py-0.2 rounded-full text-[11px] ${
+                      isCurr ? 'bg-slate-700 text-slate-200' : 'bg-white text-slate-600'
+                    }`}>
+                      {count}
+                    </span>
+                  </button>
+                  {isAdmin && sessionsList.length > 1 && (
+                    <button
+                      onClick={() => handleDeleteSession(sess)}
+                      className="ml-0.5 p-1 text-slate-400 hover:text-rose-600 rounded"
+                      title="Удалить эту пару"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+
             {isAdmin && (
-              <>
-                <button
-                  onClick={handleEndClassCarryOver}
-                  disabled={occupiedCount === 0}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-white transition shadow-sm"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  Завершить пару (перенести)
-                </button>
-                <button
-                  onClick={handleRollbackSpam}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-50 border border-slate-300 hover:bg-rose-50 hover:text-rose-700 text-slate-700 transition"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  Откат (5 мин)
-                </button>
-                <button
-                  onClick={handleClearQueue}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-50 border border-slate-300 hover:bg-rose-50 hover:text-rose-700 text-slate-700 transition"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Очистить
-                </button>
-              </>
+              <button
+                onClick={() => {
+                  setNewSessionName(`Пара №${sessionsList.length + 1}`);
+                  setShowSessionModal(true);
+                }}
+                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-dashed border-slate-300 text-slate-600 hover:border-indigo-400 hover:text-indigo-600 transition"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Пара
+              </button>
             )}
           </div>
         </div>
 
-        {/* Список слотов 1..N */}
-        <div className="space-y-2">
-          {Array.from({ length: totalSeats }, (_, i) => {
-            const slotNum = String(i + 1);
-            const occupant = currentSlots[slotNum];
-            const isMine = occupant && occupant.deviceId === deviceId;
+        {/* 3. Панель сортировки отображения и админ-кнопок */}
+        <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs sm:text-sm text-slate-600">
+              Занято: <strong className="text-slate-900">{occupiedCount}</strong> из {totalSeats}
+              {mySlotNumber && (
+                <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  Ваш номер: №{mySlotNumber}
+                </span>
+              )}
+            </div>
 
-            if (!occupant) {
-              // СВОБОДНЫЙ НОМЕР
-              return (
-                <button
-                  key={slotNum}
-                  onClick={() => handleOpenSlotModal(slotNum)}
-                  className="w-full bg-white hover:bg-indigo-50/60 border border-dashed border-slate-300 hover:border-indigo-400 rounded-xl px-4 py-3 flex items-center justify-between transition group text-left"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-8 h-8 rounded-lg bg-slate-100 group-hover:bg-indigo-600 group-hover:text-white text-slate-500 font-bold text-sm flex items-center justify-center transition">
-                      {slotNum}
-                    </div>
-                    <span className="text-sm text-slate-400 group-hover:text-indigo-700 font-medium transition">
-                      Свободно — нажми, чтобы занять №{slotNum}
-                    </span>
-                  </div>
-                  <span className="text-xs font-semibold text-indigo-600 opacity-0 group-hover:opacity-100 transition">
-                    + Занять
-                  </span>
-                </button>
-              );
-            }
-
-            // ЗАНЯТЫЙ НОМЕР
-            return (
-              <div
-                key={slotNum}
-                className={`bg-white rounded-xl border p-3.5 sm:px-4 flex flex-wrap items-center justify-between gap-3 transition ${
-                  occupant.priority
-                    ? 'border-amber-300 bg-amber-50/30'
-                    : isMine
-                    ? 'border-indigo-300 bg-indigo-50/20'
-                    : 'border-slate-200'
+            {/* Кнопки сортировки/фильтрации мест */}
+            <div className="inline-flex items-center bg-slate-100 p-1 rounded-lg text-xs">
+              <button
+                onClick={() => setFilterMode('all')}
+                className={`px-2.5 py-1 rounded-md font-medium transition ${
+                  filterMode === 'all' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <div className="flex items-center gap-3">
-                  <div className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-sm shrink-0 ${
-                    occupant.priority
-                      ? 'bg-amber-500 text-white'
-                      : 'bg-indigo-600 text-white'
-                  }`}>
-                    {slotNum}
-                  </div>
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-sm sm:text-base text-slate-900">
-                        {occupant.name}
+                Все ({totalSeats})
+              </button>
+              <button
+                onClick={() => setFilterMode('occupied')}
+                className={`px-2.5 py-1 rounded-md font-medium transition ${
+                  filterMode === 'occupied' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Занятые ({occupiedCount})
+              </button>
+              <button
+                onClick={() => setFilterMode('free')}
+                className={`px-2.5 py-1 rounded-md font-medium transition ${
+                  filterMode === 'free' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Свободные ({totalSeats - occupiedCount})
+              </button>
+            </div>
+          </div>
+
+          {isAdmin && (
+            <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-slate-100">
+              <button
+                onClick={handleCarryOverToNextSession}
+                disabled={occupiedCount === 0}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-white transition shadow-sm"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Завершить пару (перенести в следующую)
+              </button>
+              <button
+                onClick={handleRollbackSpam}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-50 border border-slate-300 hover:bg-rose-50 hover:text-rose-700 text-slate-700 transition"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Откат (5 мин)
+              </button>
+              <button
+                onClick={handleClearQueue}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-50 border border-slate-300 hover:bg-rose-50 hover:text-rose-700 text-slate-700 transition"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Очистить
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* 4. Список мест */}
+        <div className="space-y-2">
+          {visibleSeatNumbers.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center">
+              <Filter className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+              <p className="text-sm font-medium text-slate-700">
+                {filterMode === 'occupied' ? 'Пока никто не занял место' : 'Свободных мест больше нет'}
+              </p>
+              <button
+                onClick={() => setFilterMode('all')}
+                className="mt-2 text-xs font-semibold text-indigo-600 hover:underline"
+              >
+                Показать все места
+              </button>
+            </div>
+          ) : (
+            visibleSeatNumbers.map(slotNum => {
+              const occupant = currentSlots[slotNum];
+              const isMine = occupant && occupant.deviceId === deviceId;
+
+              if (!occupant) {
+                return (
+                  <button
+                    key={slotNum}
+                    onClick={() => handleOpenSlotModal(slotNum)}
+                    className="w-full bg-white hover:bg-indigo-50/60 border border-dashed border-slate-300 hover:border-indigo-400 rounded-xl px-4 py-3 flex items-center justify-between transition group text-left"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="w-8 h-8 rounded-lg bg-slate-100 group-hover:bg-indigo-600 group-hover:text-white text-slate-500 font-bold text-sm flex items-center justify-center transition">
+                        {slotNum}
+                      </div>
+                      <span className="text-sm text-slate-400 group-hover:text-indigo-700 font-medium transition">
+                        Свободно — нажми, чтобы занять №{slotNum}
                       </span>
-                      {occupant.priority && (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
-                          Приоритет (с прошлой пары)
+                    </div>
+                    <span className="text-xs font-semibold text-indigo-600 opacity-0 group-hover:opacity-100 transition">
+                      + Занять
+                    </span>
+                  </button>
+                );
+              }
+
+              return (
+                <div
+                  key={slotNum}
+                  className={`bg-white rounded-xl border p-3.5 sm:px-4 flex flex-wrap items-center justify-between gap-3 transition ${
+                    occupant.priority
+                      ? 'border-amber-300 bg-amber-50/30'
+                      : isMine
+                      ? 'border-indigo-300 bg-indigo-50/20'
+                      : 'border-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <div className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-sm shrink-0 ${
+                      occupant.priority
+                        ? 'bg-amber-500 text-white'
+                        : 'bg-indigo-600 text-white'
+                    }`}>
+                      {slotNum}
+                    </div>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-sm sm:text-base text-slate-900">
+                          {occupant.name}
                         </span>
-                      )}
-                      {isMine && (
-                        <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
-                          Это вы
-                        </span>
-                      )}
+                        {occupant.priority && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                            Приоритет (с прошлой пары)
+                          </span>
+                        )}
+                        {isMine && (
+                          <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
+                            Это вы
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                <div className="flex items-center gap-1.5 ml-auto">
-                  {/* Кнопка отмены своей брони для самого студента */}
-                  {isMine && !isAdmin && (
-                    <button
-                      onClick={() => handleFreeSlot(slotNum, 'cancel')}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-600 hover:bg-rose-50 hover:text-rose-700 transition"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                      Освободить
-                    </button>
-                  )}
-
-                  {isAdmin && (
-                    <>
+                  <div className="flex items-center gap-1.5 ml-auto">
+                    {isMine && !isAdmin && (
                       <button
-                        onClick={() => handleTogglePriority(slotNum)}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition ${
-                          occupant.priority
-                            ? 'bg-amber-100 border-amber-300 text-amber-800'
-                            : 'bg-white border-slate-200 text-slate-600 hover:bg-amber-50 hover:text-amber-700'
-                        }`}
+                        onClick={() => handleFreeSlot(slotNum, 'cancel')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-600 hover:bg-rose-50 hover:text-rose-700 transition"
                       >
-                        <Clock className="w-3.5 h-3.5" />
-                        Не успел
+                        <XCircle className="w-3.5 h-3.5" />
+                        Освободить
                       </button>
+                    )}
 
-                      <button
-                        onClick={() => handleFreeSlot(slotNum, 'done')}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white transition shadow-sm"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        Сдал
-                      </button>
-                    </>
-                  )}
+                    {isAdmin && (
+                      <>
+                        <button
+                          onClick={() => handleTogglePriority(slotNum)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition ${
+                            occupant.priority
+                              ? 'bg-amber-100 border-amber-300 text-amber-800'
+                              : 'bg-white border-slate-200 text-slate-600 hover:bg-amber-50 hover:text-amber-700'
+                          }`}
+                        >
+                          <Clock className="w-3.5 h-3.5" />
+                          Не успел
+                        </button>
+
+                        <button
+                          onClick={() => handleFreeSlot(slotNum, 'done')}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white transition shadow-sm"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Сдал
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })
+          )}
         </div>
       </main>
 
@@ -659,7 +838,7 @@ export default function App() {
           <div className="bg-white rounded-2xl max-w-md w-full p-5 space-y-3 shadow-xl">
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-base">
-                Занять место <span className="text-indigo-600">№{bookingSlotNum}</span>
+                Место <span className="text-indigo-600">№{bookingSlotNum}</span> ({currentSessionName})
               </h3>
               <button onClick={() => setBookingSlotNum(null)} className="text-slate-400 hover:text-slate-600">✕</button>
             </div>
@@ -706,6 +885,30 @@ export default function App() {
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Модалка добавления новой пары / темы */}
+      {showSessionModal && (
+        <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
+          <form onSubmit={handleAddSession} className="bg-white rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base">Добавить занятие / этап</h3>
+              <button type="button" onClick={() => setShowSessionModal(false)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+            <p className="text-xs text-slate-500">Например: <em>Пара №2</em>, <em>Лаба №1</em> или <em>Практика (вторник)</em></p>
+            <input
+              type="text"
+              placeholder="Название..."
+              value={newSessionName}
+              onChange={(e) => setNewSessionName(e.target.value)}
+              className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              autoFocus
+            />
+            <button type="submit" className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold">
+              Создать
+            </button>
+          </form>
         </div>
       )}
 
