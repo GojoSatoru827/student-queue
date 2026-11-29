@@ -1,13 +1,11 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Users, Plus, CheckCircle2, Clock, Shield, ShieldCheck, 
-  Trash2, ArrowUp, ArrowDown, RotateCcw, Lock, Unlock, 
-  Search, AlertTriangle, BookOpen, UserPlus, Sparkles
+  Trash2, RotateCcw, Lock, Search, BookOpen, UserPlus, 
+  Sparkles, XCircle
 } from 'lucide-react';
 import { db, isFirebaseConfigured } from './firebaseConfig';
-import { 
-  doc, onSnapshot, setDoc, getDoc 
-} from 'firebase/firestore';
+import { doc, onSnapshot, setDoc } from 'firebase/firestore';
 
 const INITIAL_SUBJECTS = [
   { id: 'econ', name: 'Экономика' },
@@ -16,16 +14,44 @@ const INITIAL_SUBJECTS = [
 ];
 
 const INITIAL_ROSTER = [
-  ' Жирова' ,
+  'Алимджанов Фаррух',
+  'Амруллаев Азизбек',
+  'Анварбеков Авазбек',
+  'Зафархужаев Саидакмалхон',
+  'Каримов Абдумалик',
+  'Колотаева Екатерина',
+  'Мансурова Камилла',
+  'Мирзаахмедова Нигинабону',
+  'Назруллаева Замира',
+  'Патидинов Тимур',
+  'Пулатов Абдулло',
+  'Разматов Рахматжон',
+  'Рахимгазиева Лола',
+  'Рахимджанова Камилла',
+  'Рахимов Шахзод',
+  'Саид Мухаммад Хамид',
+  'Саид-Азизов Саид-Омонхон',
+  'Сальникова Алина',
+  'Соколова Ангелина',
+  'Турабджанова Гузал',
+  'Тураева Севинч',
+  'Филинович Александр',
+  'Хайдаров Сардор',
+  'Халилов Бекзод',
+  'Черняева Анастасия',
+  'Шкляр Анастасия',
+  'Юнусова Эъзоза',
+  'Юсупова Тамила'
 ];
 
 const DEFAULT_STATE = {
   subjects: INITIAL_SUBJECTS,
   roster: INITIAL_ROSTER,
-  queues: {
-    econ: [],
-    math: [],
-    stat: []
+  // В новом формате slots[subjectId] = { "1": { name, priority, joinedAt, deviceId }, "5": { ... } }
+  slots: {
+    econ: {},
+    math: {},
+    stat: {}
   },
   adminPassword: 'admin123'
 };
@@ -42,17 +68,18 @@ function getDeviceId() {
 export default function App() {
   const [data, setData] = useState(DEFAULT_STATE);
   const [activeSubjectId, setActiveSubjectId] = useState('econ');
-  const [selectedStudent, setSelectedStudent] = useState('');
+  
+  // Модалка выбора фамилии при клике на свободный номер
+  const [bookingSlotNum, setBookingSlotNum] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [isDropdownOpen, setIsDropdownOpen] = useState(false);
 
-  // Admin states
+  // Админ-состояния
   const [isAdmin, setIsAdmin] = useState(false);
   const [showLoginModal, setShowLoginModal] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
   const [loginError, setLoginError] = useState('');
 
-  // Modals
+  // Прочие модалки
   const [showRosterModal, setShowRosterModal] = useState(false);
   const [rosterText, setRosterText] = useState('');
   const [showSubjectModal, setShowSubjectModal] = useState(false);
@@ -60,7 +87,7 @@ export default function App() {
   const [showPassModal, setShowPassModal] = useState(false);
   const [newPassInput, setNewPassInput] = useState('');
 
-  // Anti-spam & Feedback
+  // Анти-спам и уведомления
   const [lastActionTime, setLastActionTime] = useState(0);
   const [toast, setToast] = useState(null);
 
@@ -71,17 +98,17 @@ export default function App() {
     setTimeout(() => setToast(null), 3500);
   };
 
-  // Sync with Firestore or LocalStorage fallback
+  // Синхронизация с Firestore или LocalStorage
   useEffect(() => {
     if (isFirebaseConfigured && db) {
-      const docRef = doc(db, 'group_queues', 'main_group');
+      const docRef = doc(db, 'group_queues', 'main_group_slots');
       const unsub = onSnapshot(docRef, (snap) => {
         if (snap.exists()) {
           const remoteData = snap.data();
           setData({
             ...DEFAULT_STATE,
             ...remoteData,
-            queues: remoteData.queues || {}
+            slots: remoteData.slots || {}
           });
         } else {
           setDoc(docRef, DEFAULT_STATE);
@@ -89,7 +116,7 @@ export default function App() {
       });
       return () => unsub();
     } else {
-      const saved = localStorage.getItem('student_queue_local_data');
+      const saved = localStorage.getItem('student_queue_slots_data');
       if (saved) {
         try {
           setData(JSON.parse(saved));
@@ -102,23 +129,29 @@ export default function App() {
     setData(newData);
     if (isFirebaseConfigured && db) {
       try {
-        const docRef = doc(db, 'group_queues', 'main_group');
+        const docRef = doc(db, 'group_queues', 'main_group_slots');
         await setDoc(docRef, newData);
       } catch (err) {
         showToast('Ошибка сохранения в облако. Проверь настройки Firebase.', 'error');
       }
     } else {
-      localStorage.setItem('student_queue_local_data', JSON.stringify(newData));
+      localStorage.setItem('student_queue_slots_data', JSON.stringify(newData));
     }
   };
 
   const activeSubject = data.subjects.find(s => s.id === activeSubjectId) || data.subjects[0];
-  const currentQueue = (activeSubject && data.queues[activeSubject.id]) || [];
+  const currentSlots = (activeSubject && data.slots[activeSubject.id]) || {};
+  const totalSeats = data.roster.length;
 
-  // Check if current device already has an active slot in this subject
-  const deviceHasSlot = useMemo(() => {
-    return currentQueue.some(item => item.deviceId === deviceId);
-  }, [currentQueue, deviceId]);
+  // Проверяем, заняло ли текущее устройство уже какой-то номер по этому предмету
+  const mySlotNumber = useMemo(() => {
+    for (const [num, info] of Object.entries(currentSlots)) {
+      if (info && info.deviceId === deviceId) return num;
+    }
+    return null;
+  }, [currentSlots, deviceId]);
+
+  const occupiedCount = Object.keys(currentSlots).length;
 
   const filteredRoster = useMemo(() => {
     return data.roster.filter(name =>
@@ -126,115 +159,149 @@ export default function App() {
     );
   }, [data.roster, searchQuery]);
 
-  const handleJoinQueue = () => {
-    if (!selectedStudent) {
-      showToast('Выбери фамилию из списка группы', 'error');
+  const handleOpenSlotModal = (slotNum) => {
+    if (currentSlots[slotNum]) return;
+    if (!isAdmin && mySlotNumber) {
+      showToast(`Ты уже занимаешь место №${mySlotNumber}. Сначала отмени его, чтобы выбрать другое.`, 'error');
       return;
     }
+    setSearchQuery('');
+    setBookingSlotNum(slotNum);
+  };
+
+  const handleConfirmBooking = (studentName) => {
+    if (!bookingSlotNum) return;
 
     const now = Date.now();
-    if (!isAdmin && now - lastActionTime < 3000) {
-      showToast('Подожди 3 секунды перед следующим действием', 'error');
+    if (!isAdmin && now - lastActionTime < 2500) {
+      showToast('Подожди пару секунд перед следующим действием', 'error');
       return;
     }
 
-    if (!isAdmin && deviceHasSlot) {
-      showToast('С твоего устройства уже занято 1 место по этому предмету', 'error');
+    if (currentSlots[bookingSlotNum]) {
+      showToast('Этот номер только что занял кто-то другой!', 'error');
+      setBookingSlotNum(null);
       return;
     }
 
-    if (currentQueue.some(item => item.name === selectedStudent)) {
-      showToast('Этот студент уже стоит в очереди', 'error');
+    const alreadyBooked = Object.values(currentSlots).some(s => s.name === studentName);
+    if (alreadyBooked) {
+      showToast('Этот студент уже записан на другой номер', 'error');
       return;
     }
 
-    if (currentQueue.length >= data.roster.length) {
-      showToast('Достигнут лимит очереди по размеру группы', 'error');
-      return;
-    }
-
-    const newItem = {
-      id: 'q_' + now + '_' + Math.random().toString(36).substring(2, 6),
-      name: selectedStudent,
-      priority: false,
-      joinedAt: now,
-      deviceId: isAdmin ? 'admin_added' : deviceId
+    const updatedSubjectSlots = {
+      ...currentSlots,
+      [bookingSlotNum]: {
+        name: studentName,
+        priority: false,
+        joinedAt: now,
+        deviceId: isAdmin ? 'admin_added' : deviceId
+      }
     };
 
-    const updatedQueues = {
-      ...data.queues,
-      [activeSubject.id]: [...currentQueue, newItem]
-    };
+    saveState({
+      ...data,
+      slots: {
+        ...data.slots,
+        [activeSubject.id]: updatedSubjectSlots
+      }
+    });
 
-    saveState({ ...data, queues: updatedQueues });
-    setSelectedStudent('');
-    setSearchQuery('');
+    setBookingSlotNum(null);
     setLastActionTime(now);
-    showToast(`${newItem.name} добавлен(а) в очередь`, 'success');
+    showToast(`${studentName} занял(а) место №${bookingSlotNum}`, 'success');
   };
 
-  const handleMarkDone = (itemId) => {
-    const updatedList = currentQueue.filter(item => item.id !== itemId);
+  const handleFreeSlot = (slotNum, reason = 'done') => {
+    const updatedSubjectSlots = { ...currentSlots };
+    delete updatedSubjectSlots[slotNum];
     saveState({
       ...data,
-      queues: { ...data.queues, [activeSubject.id]: updatedList }
+      slots: {
+        ...data.slots,
+        [activeSubject.id]: updatedSubjectSlots
+      }
     });
-    showToast('Отмечено как «Сдал»', 'success');
-  };
-
-  const handleTogglePriority = (itemId) => {
-    const updatedList = currentQueue.map(item =>
-      item.id === itemId ? { ...item, priority: !item.priority } : item
+    showToast(
+      reason === 'done' ? `Место №${slotNum} отмечено как «Сдал»` : `Бронь места №${slotNum} отменена`,
+      'info'
     );
+  };
+
+  const handleTogglePriority = (slotNum) => {
+    const item = currentSlots[slotNum];
+    if (!item) return;
+    const updatedSubjectSlots = {
+      ...currentSlots,
+      [slotNum]: { ...item, priority: !item.priority }
+    };
     saveState({
       ...data,
-      queues: { ...data.queues, [activeSubject.id]: updatedList }
+      slots: {
+        ...data.slots,
+        [activeSubject.id]: updatedSubjectSlots
+      }
     });
   };
 
+  // Завершить пару: все, кто остался в слотах, сдвигаются на места 1, 2, 3... с приоритетом
   const handleEndClassCarryOver = () => {
-    if (currentQueue.length === 0) return;
-    // All remaining students get priority=true and move to the top in their relative order
-    const carriedOver = currentQueue.map(item => ({
-      ...item,
-      priority: true
-    }));
+    const sortedEntries = Object.entries(currentSlots)
+      .sort(([a], [b]) => Number(a) - Number(b));
+
+    if (sortedEntries.length === 0) return;
+
+    const carriedOverSlots = {};
+    sortedEntries.forEach(([_, info], index) => {
+      carriedOverSlots[String(index + 1)] = {
+        ...info,
+        priority: true
+      };
+    });
+
     saveState({
       ...data,
-      queues: { ...data.queues, [activeSubject.id]: carriedOver }
+      slots: {
+        ...data.slots,
+        [activeSubject.id]: carriedOverSlots
+      }
     });
-    showToast('Пара завершена! Оставшиеся закреплены в приоритете на следующую пару', 'success');
+    showToast('Пара завершена! Оставшиеся перенесены на первые места (1, 2, 3...)', 'success');
   };
 
   const handleRollbackSpam = () => {
     const fiveMinsAgo = Date.now() - 5 * 60 * 1000;
-    const cleaned = currentQueue.filter(item => item.joinedAt < fiveMinsAgo);
-    const removedCount = currentQueue.length - cleaned.length;
-    saveState({
-      ...data,
-      queues: { ...data.queues, [activeSubject.id]: cleaned }
-    });
-    showToast(`Удалено записей за последние 5 мин: ${removedCount}`, 'info');
-  };
+    const cleaned = {};
+    let removedCount = 0;
 
-  const handleMoveItem = (index, direction) => {
-    const newIndex = index + direction;
-    if (newIndex < 0 || newIndex >= currentQueue.length) return;
-    const copy = [...currentQueue];
-    const [moved] = copy.splice(index, 1);
-    copy.splice(newIndex, 0, moved);
+    for (const [num, info] of Object.entries(currentSlots)) {
+      if (info.joinedAt < fiveMinsAgo) {
+        cleaned[num] = info;
+      } else {
+        removedCount++;
+      }
+    }
+
     saveState({
       ...data,
-      queues: { ...data.queues, [activeSubject.id]: copy }
+      slots: {
+        ...data.slots,
+        [activeSubject.id]: cleaned
+      }
     });
+    showToast(`Удалено броней за последние 5 мин: ${removedCount}`, 'info');
   };
 
   const handleClearQueue = () => {
     saveState({
       ...data,
-      queues: { ...data.queues, [activeSubject.id]: [] }
+      slots: {
+        ...data.slots,
+        [activeSubject.id]: {}
+      }
     });
-    showToast('Очередь очищена', 'info');
+    showToast('Все места по предмету очищены', 'info');
   };
 
   const handleAdminLogin = (e) => {
@@ -244,7 +311,7 @@ export default function App() {
       setShowLoginModal(false);
       setPasswordInput('');
       setLoginError('');
-      showToast('Режим старосты активирован', 'success');
+      showToast('Режим админа активирован', 'success');
     } else {
       setLoginError('Неверный пароль');
     }
@@ -274,7 +341,7 @@ export default function App() {
     saveState({
       ...data,
       subjects: updatedSubjects,
-      queues: { ...data.queues, [id]: [] }
+      slots: { ...data.slots, [id]: {} }
     });
     setActiveSubjectId(id);
     setNewSubjectName('');
@@ -288,12 +355,12 @@ export default function App() {
       return;
     }
     const updatedSubjects = data.subjects.filter(s => s.id !== subjId);
-    const updatedQueues = { ...data.queues };
-    delete updatedQueues[subjId];
+    const updatedSlots = { ...data.slots };
+    delete updatedSlots[subjId];
     saveState({
       ...data,
       subjects: updatedSubjects,
-      queues: updatedQueues
+      slots: updatedSlots
     });
     if (activeSubjectId === subjId) {
       setActiveSubjectId(updatedSubjects[0].id);
@@ -315,14 +382,12 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 pb-16">
-      {/* Warning banner if Firebase keys are not yet inserted */}
       {!isFirebaseConfigured && (
         <div className="bg-amber-500 text-white text-xs sm:text-sm py-2 px-4 text-center font-medium">
-          Локальный демо-режим: чтобы очередь синхронизировалась у всей группы, вставь ключи Firebase в файл <code className="bg-amber-600 px-1.5 py-0.5 rounded">src/firebaseConfig.js</code>
+          Локальный демо-режим: проверь ключи Firebase в файле <code className="bg-amber-600 px-1.5 py-0.5 rounded">src/firebaseConfig.js</code>
         </div>
       )}
 
-      {/* Toast Notification */}
       {toast && (
         <div className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl shadow-lg text-sm font-medium text-white transition-all ${
           toast.type === 'error' ? 'bg-rose-600' : toast.type === 'success' ? 'bg-emerald-600' : 'bg-slate-800'
@@ -331,7 +396,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Header */}
+      {/* Шапка */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
         <div className="max-w-3xl mx-auto px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -340,7 +405,7 @@ export default function App() {
             </div>
             <div>
               <h1 className="font-bold text-base sm:text-lg leading-tight">Очередь на сдачу</h1>
-              <p className="text-xs text-slate-500">Защита от дублей • Перенос должников</p>
+              <p className="text-xs text-slate-500">Выбери свободный номер (1–{totalSeats})</p>
             </div>
           </div>
 
@@ -355,11 +420,11 @@ export default function App() {
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 transition"
                 >
                   <UserPlus className="w-3.5 h-3.5" />
-                  Список группы ({data.roster.length})
+                  Список группы ({totalSeats})
                 </button>
                 <button
                   onClick={() => setShowPassModal(true)}
-                  title="Сменить пароль старосты"
+                  title="Сменить пароль админа"
                   className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition"
                 >
                   <Lock className="w-4 h-4" />
@@ -388,11 +453,11 @@ export default function App() {
         </div>
       </header>
 
-      <main className="max-w-3xl mx-auto px-4 pt-6 space-y-6">
-        {/* Subject Tabs */}
+      <main className="max-w-3xl mx-auto px-4 pt-5 space-y-5">
+        {/* Вкладки предметов */}
         <div className="flex items-center gap-2 overflow-x-auto pb-1">
           {data.subjects.map(subj => {
-            const count = (data.queues[subj.id] || []).length;
+            const count = Object.keys(data.slots[subj.id] || {}).length;
             const isSelected = activeSubject?.id === subj.id;
             return (
               <div key={subj.id} className="relative flex items-center shrink-0">
@@ -409,7 +474,7 @@ export default function App() {
                   <span className={`text-xs px-1.5 py-0.5 rounded-full ${
                     isSelected ? 'bg-indigo-500 text-white' : 'bg-slate-100 text-slate-600'
                   }`}>
-                    {count}
+                    {count}/{totalSeats}
                   </span>
                 </button>
                 {isAdmin && data.subjects.length > 1 && (
@@ -436,117 +501,38 @@ export default function App() {
           )}
         </div>
 
-        {/* Join Form Card */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="font-semibold text-sm text-slate-800">
-              Записаться в очередь: <span className="text-indigo-600">{activeSubject?.name}</span>
-            </h2>
-            {!isAdmin && deviceHasSlot && (
-              <span className="text-xs font-medium text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full">
-                Место с этого устройства уже занято
+        {/* Панель управления */}
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl px-4 py-3 shadow-sm">
+          <div className="text-xs sm:text-sm text-slate-600">
+            Занято мест: <strong className="text-slate-900">{occupiedCount}</strong> из {totalSeats}
+            {mySlotNumber && (
+              <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
+                Ваш номер: №{mySlotNumber}
               </span>
             )}
           </div>
 
-          <div className="flex flex-col sm:flex-row gap-2.5">
-            <div className="relative flex-1">
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  placeholder="Начни вводить фамилию из списка группы..."
-                  value={selectedStudent || searchQuery}
-                  onFocus={() => setIsDropdownOpen(true)}
-                  onChange={(e) => {
-                    setSelectedStudent('');
-                    setSearchQuery(e.target.value);
-                    setIsDropdownOpen(true);
-                  }}
-                  disabled={!isAdmin && deviceHasSlot}
-                  className="w-full pl-9 pr-4 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-400"
-                />
-              </div>
-
-              {isDropdownOpen && (!deviceHasSlot || isAdmin) && (
-                <div className="absolute z-20 mt-1 w-full max-h-56 overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-lg divide-y divide-slate-100">
-                  {filteredRoster.length === 0 ? (
-                    <div className="p-3 text-xs text-slate-500 text-center">
-                      Фамилия не найдена в списке группы
-                    </div>
-                  ) : (
-                    filteredRoster.map(student => {
-                      const alreadyInQueue = currentQueue.some(q => q.name === student);
-                      return (
-                        <button
-                          key={student}
-                          type="button"
-                          disabled={alreadyInQueue}
-                          onClick={() => {
-                            setSelectedStudent(student);
-                            setSearchQuery('');
-                            setIsDropdownOpen(false);
-                          }}
-                          className={`w-full text-left px-3.5 py-2.5 text-sm flex items-center justify-between transition ${
-                            alreadyInQueue
-                              ? 'bg-slate-50 text-slate-400 cursor-not-allowed'
-                              : 'hover:bg-indigo-50 text-slate-800'
-                          }`}
-                        >
-                          <span>{student}</span>
-                          {alreadyInQueue && (
-                            <span className="text-xs bg-slate-200 text-slate-600 px-2 py-0.5 rounded-full">
-                              уже в очереди
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              )}
-            </div>
-
-            <button
-              onClick={handleJoinQueue}
-              disabled={!selectedStudent || (!isAdmin && deviceHasSlot)}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white text-sm font-semibold transition shadow-sm shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-              Встать в очередь
-            </button>
-          </div>
-        </div>
-
-        {/* Class Controls Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-100/80 border border-slate-200/80 rounded-xl px-4 py-2.5">
-          <div className="text-xs text-slate-600">
-            Всего в очереди: <strong className="text-slate-900">{currentQueue.length}</strong> из {data.roster.length}
-          </div>
-
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={handleEndClassCarryOver}
-              disabled={currentQueue.length === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-white transition shadow-sm"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              Завершить пару (перенести оставшихся)
-            </button>
-
             {isAdmin && (
               <>
                 <button
+                  onClick={handleEndClassCarryOver}
+                  disabled={occupiedCount === 0}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-white transition shadow-sm"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Завершить пару (перенести)
+                </button>
+                <button
                   onClick={handleRollbackSpam}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-300 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-slate-700 transition"
-                  title="Удалить всех, кто записался за последние 5 минут"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-50 border border-slate-300 hover:bg-rose-50 hover:text-rose-700 text-slate-700 transition"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  Откатить спам (5 мин)
+                  Откат (5 мин)
                 </button>
                 <button
                   onClick={handleClearQueue}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-300 hover:bg-rose-50 hover:text-rose-700 text-slate-700 transition"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-50 border border-slate-300 hover:bg-rose-50 hover:text-rose-700 text-slate-700 transition"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   Очистить
@@ -556,113 +542,179 @@ export default function App() {
           </div>
         </div>
 
-        {/* Queue List */}
-        <div className="space-y-2.5">
-          {currentQueue.length === 0 ? (
-            <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center">
-              <Users className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-              <p className="text-sm font-medium text-slate-700">Очередь пока пуста</p>
-              <p className="text-xs text-slate-500 mt-1">Выбери свою фамилию выше, чтобы занять место</p>
-            </div>
-          ) : (
-            currentQueue.map((item, idx) => {
-              const isMine = item.deviceId === deviceId;
+        {/* Список слотов 1..N */}
+        <div className="space-y-2">
+          {Array.from({ length: totalSeats }, (_, i) => {
+            const slotNum = String(i + 1);
+            const occupant = currentSlots[slotNum];
+            const isMine = occupant && occupant.deviceId === deviceId;
+
+            if (!occupant) {
+              // СВОБОДНЫЙ НОМЕР
               return (
-                <div
-                  key={item.id}
-                  className={`bg-white rounded-xl border p-3.5 sm:px-4 flex flex-wrap items-center justify-between gap-3 transition ${
-                    item.priority
-                      ? 'border-amber-300 bg-amber-50/30'
-                      : isMine
-                      ? 'border-indigo-300 bg-indigo-50/20'
-                      : 'border-slate-200'
-                  }`}
+                <button
+                  key={slotNum}
+                  onClick={() => handleOpenSlotModal(slotNum)}
+                  className="w-full bg-white hover:bg-indigo-50/60 border border-dashed border-slate-300 hover:border-indigo-400 rounded-xl px-4 py-3 flex items-center justify-between transition group text-left"
                 >
                   <div className="flex items-center gap-3">
-                    <div className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-sm shrink-0 ${
-                      item.priority
-                        ? 'bg-amber-500 text-white'
-                        : idx === 0
-                        ? 'bg-indigo-600 text-white'
-                        : 'bg-slate-100 text-slate-700'
-                    }`}>
-                      {idx + 1}
+                    <div className="w-8 h-8 rounded-lg bg-slate-100 group-hover:bg-indigo-600 group-hover:text-white text-slate-500 font-bold text-sm flex items-center justify-center transition">
+                      {slotNum}
                     </div>
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-sm sm:text-base text-slate-900">
-                          {item.name}
-                        </span>
-                        {item.priority && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
-                            Приоритет (с прошлой пары)
-                          </span>
-                        )}
-                        {isMine && (
-                          <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
-                            Это вы
-                          </span>
-                        )}
-                      </div>
-                    </div>
+                    <span className="text-sm text-slate-400 group-hover:text-indigo-700 font-medium transition">
+                      Свободно — нажми, чтобы занять №{slotNum}
+                    </span>
                   </div>
+                  <span className="text-xs font-semibold text-indigo-600 opacity-0 group-hover:opacity-100 transition">
+                    + Занять
+                  </span>
+                </button>
+              );
+            }
 
-                  <div className="flex items-center gap-1.5 ml-auto">
-                    {isAdmin && (
-                      <div className="flex items-center mr-1 border-r border-slate-200 pr-1.5 gap-0.5">
-                        <button
-                          onClick={() => handleMoveItem(idx, -1)}
-                          disabled={idx === 0}
-                          className="p-1.5 rounded-lg hover:bg-slate-100 disabled:opacity-30 text-slate-600"
-                          title="Поднять выше"
-                        >
-                          <ArrowUp className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => handleMoveItem(idx, 1)}
-                          disabled={idx === currentQueue.length - 1}
-                          className="p-1.5 rounded-lg hover:bg-slate-100 disabled:opacity-30 text-slate-600"
-                          title="Опустить ниже"
-                        >
-                          <ArrowDown className="w-4 h-4" />
-                        </button>
-                      </div>
-                    )}
-
-                    <button
-                      onClick={() => handleTogglePriority(item.id)}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition ${
-                        item.priority
-                          ? 'bg-amber-100 border-amber-300 text-amber-800'
-                          : 'bg-white border-slate-200 text-slate-600 hover:bg-amber-50 hover:text-amber-700'
-                      }`}
-                      title="Отметить, что не успел ответить на этой паре"
-                    >
-                      <Clock className="w-3.5 h-3.5" />
-                      Не успел
-                    </button>
-
-                    <button
-                      onClick={() => handleMarkDone(item.id)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white transition shadow-sm"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      Сдал
-                    </button>
+            // ЗАНЯТЫЙ НОМЕР
+            return (
+              <div
+                key={slotNum}
+                className={`bg-white rounded-xl border p-3.5 sm:px-4 flex flex-wrap items-center justify-between gap-3 transition ${
+                  occupant.priority
+                    ? 'border-amber-300 bg-amber-50/30'
+                    : isMine
+                    ? 'border-indigo-300 bg-indigo-50/20'
+                    : 'border-slate-200'
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <div className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-sm shrink-0 ${
+                    occupant.priority
+                      ? 'bg-amber-500 text-white'
+                      : 'bg-indigo-600 text-white'
+                  }`}>
+                    {slotNum}
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-sm sm:text-base text-slate-900">
+                        {occupant.name}
+                      </span>
+                      {occupant.priority && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                          Приоритет (с прошлой пары)
+                        </span>
+                      )}
+                      {isMine && (
+                        <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
+                          Это вы
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
-              );
-            })
-          )}
+
+                <div className="flex items-center gap-1.5 ml-auto">
+                  {/* Кнопка отмены своей брони для самого студента */}
+                  {isMine && !isAdmin && (
+                    <button
+                      onClick={() => handleFreeSlot(slotNum, 'cancel')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-600 hover:bg-rose-50 hover:text-rose-700 transition"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      Освободить
+                    </button>
+                  )}
+
+                  {isAdmin && (
+                    <>
+                      <button
+                        onClick={() => handleTogglePriority(slotNum)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition ${
+                          occupant.priority
+                            ? 'bg-amber-100 border-amber-300 text-amber-800'
+                            : 'bg-white border-slate-200 text-slate-600 hover:bg-amber-50 hover:text-amber-700'
+                        }`}
+                      >
+                        <Clock className="w-3.5 h-3.5" />
+                        Не успел
+                      </button>
+
+                      <button
+                        onClick={() => handleFreeSlot(slotNum, 'done')}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white transition shadow-sm"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Сдал
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       </main>
 
-      {/* Admin Login Modal */}
+      {/* Модалка выбора фамилии для номера */}
+      {bookingSlotNum && (
+        <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 space-y-3 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base">
+                Занять место <span className="text-indigo-600">№{bookingSlotNum}</span>
+              </h3>
+              <button onClick={() => setBookingSlotNum(null)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+            
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Поиск по фамилии..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                autoFocus
+              />
+            </div>
+
+            <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl">
+              {filteredRoster.length === 0 ? (
+                <div className="p-4 text-xs text-slate-500 text-center">Ничего не найдено</div>
+              ) : (
+                filteredRoster.map(student => {
+                  const existingEntry = Object.entries(currentSlots).find(([_, s]) => s.name === student);
+                  return (
+                    <button
+                      key={student}
+                      type="button"
+                      disabled={Boolean(existingEntry)}
+                      onClick={() => handleConfirmBooking(student)}
+                      className={`w-full text-left px-3.5 py-2.5 text-sm flex items-center justify-between transition ${
+                        existingEntry
+                          ? 'bg-slate-50 text-slate-400 cursor-not-allowed'
+                          : 'hover:bg-indigo-50 text-slate-800'
+                      }`}
+                    >
+                      <span>{student}</span>
+                      {existingEntry && (
+                        <span className="text-xs bg-slate-200 text-slate-600 px-2 py-0.5 rounded-full">
+                          уже на №{existingEntry[0]}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Модалка входа для админа */}
       {showLoginModal && (
         <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
           <form onSubmit={handleAdminLogin} className="bg-white rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl">
             <div className="flex items-center justify-between">
-              <h3 className="font-bold text-base">Вход для старосты</h3>
+              <h3 className="font-bold text-base">Вход для админа</h3>
               <button type="button" onClick={() => setShowLoginModal(false)} className="text-slate-400 hover:text-slate-600">✕</button>
             </div>
             <p className="text-xs text-slate-500">Пароль по умолчанию: <code className="bg-slate-100 px-1.5 py-0.5 rounded">admin123</code></p>
@@ -682,15 +734,15 @@ export default function App() {
         </div>
       )}
 
-      {/* Roster Modal */}
+      {/* Модалка списка группы */}
       {showRosterModal && (
         <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-xl">
             <div className="flex items-center justify-between">
-              <h3 className="font-bold text-base">Список группы (Whitelist)</h3>
+              <h3 className="font-bold text-base">Список группы</h3>
               <button onClick={() => setShowRosterModal(false)} className="text-slate-400 hover:text-slate-600">✕</button>
             </div>
-            <p className="text-xs text-slate-500">Вставь фамилии и имена студентов — по одному человеку на каждой строке:</p>
+            <p className="text-xs text-slate-500">По одному студенту на каждой строке (от числа строк зависит количество мест):</p>
             <textarea
               rows={10}
               value={rosterText}
@@ -709,7 +761,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Add Subject Modal */}
+      {/* Модалка добавления предмета */}
       {showSubjectModal && (
         <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
           <form onSubmit={handleAddSubject} className="bg-white rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl">
@@ -719,7 +771,7 @@ export default function App() {
             </div>
             <input
               type="text"
-              placeholder="Название предмета (например: Макроэкономика)"
+              placeholder="Название предмета"
               value={newSubjectName}
               onChange={(e) => setNewSubjectName(e.target.value)}
               className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -732,12 +784,12 @@ export default function App() {
         </div>
       )}
 
-      {/* Change Password Modal */}
+      {/* Модалка смены пароля */}
       {showPassModal && (
         <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
           <form onSubmit={handleChangePassword} className="bg-white rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl">
             <div className="flex items-center justify-between">
-              <h3 className="font-bold text-base">Новый пароль старосты</h3>
+              <h3 className="font-bold text-base">Новый пароль админа</h3>
               <button type="button" onClick={() => setShowPassModal(false)} className="text-slate-400 hover:text-slate-600">✕</button>
             </div>
             <input
