@@ -337,7 +337,7 @@ export default function App() {
     saveState({ ...data, adminPassword: newPassInput.trim() });
     setNewPassInput('');
     setShowPassModal(false);
-    showToast('Пароль старосты изменен', 'success');
+    showToast('Пароль админа изменен', 'success');
   };
 
   return (
@@ -400,7 +400,7 @@ export default function App() {
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition"
               >
                 <ShieldCheck className="w-4 h-4" />
-                Староста (Выйти)
+                Админ (Выйти)
               </button>
             ) : (
               <button
@@ -408,7 +408,7 @@ export default function App() {
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 transition"
               >
                 <Shield className="w-3.5 h-3.5" />
-                Староста
+                Админ
               </button>
             )}
           </div>
